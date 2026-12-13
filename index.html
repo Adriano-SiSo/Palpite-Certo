@@ -232,6 +232,9 @@ input{font:inherit;font-size:16px;padding:12px;border-radius:12px;border:2px sol
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const J=o=>JSON.parse(JSON.stringify(o));
+/* o Firestore não aceita listas dentro de listas (ex.: apostas de cada jogador); a mesa vai gravada como texto JSON */
+const pack=s=>({rev:s.rev||0,json:JSON.stringify(s)});
+const unpack=d=>d&&typeof d.json==='string'?JSON.parse(d.json):J(d);
 function loadL(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}}
 function saveL(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
 let tT;function toast(t){const el=$('toast');el.textContent=t;el.hidden=false;clearTimeout(tT);tT=setTimeout(()=>el.hidden=true,3500)}
@@ -316,7 +319,7 @@ function attach(c){
     unsub=ref.onSnapshot(snap=>{
       if(!snap.exists){if(!(snap.metadata&&snap.metadata.fromCache)){got=true;clearTimeout(t);toast('Mesa '+c+' não encontrada.');go('home');renderHome()}return}
       got=true;clearTimeout(t);
-      const d=J(snap.data());
+      let d;try{d=unpack(snap.data())}catch(e){return}
       if(writing&&S&&(d.rev||0)<(S.rev||0))return;
       const prev=S?S.stage:null;S=d;saveL('cc-code',c);
       if(me==null||me>=S.players.length){if(screen!=='pick')go('pick');renderPick();return}
@@ -373,7 +376,7 @@ $('start').onclick=async()=>{
     const A='ABCDEFGHJKLMNPQRSTUVWXYZ';let c;
     for(let k=0;k<6;k++){c=Array.from({length:4},()=>A[Math.floor(Math.random()*A.length)]).join('');const s=await db.doc('chute/'+c).get();if(!s.exists)break}
     const hk=Math.random().toString(36).slice(2,12);
-    await db.doc('chute/'+c).set(newState(names,draft,hk));
+    await db.doc('chute/'+c).set(pack(newState(names,draft,hk)));
     saveL('cc-me-'+c,null);saveL('cc-host-'+c,hk);attach(c);
   }catch(e){toast('Não consegui criar a mesa. Tente de novo.')}
   $('start').disabled=false;
@@ -401,13 +404,14 @@ function persist(){
   if(mode==='local'){saveL('cc-local',S);return}
   if(!ref)return;if(writing){pending=true;return}
   writing=true;
-  ref.set(J(S)).then(()=>{writing=false;if(pending){pending=false;persist()}}).catch(()=>{writing=false;pending=false;toast('Falha ao salvar. Verifique a internet.')});
+  let w;try{w=Promise.resolve(ref.set(pack(S)))}catch(e){w=Promise.reject(e)}
+  w.then(()=>{writing=false;if(pending){pending=false;persist()}}).catch(()=>{writing=false;pending=false;toast('Falha ao salvar. Verifique a internet.');setTimeout(()=>{if(mode==='db'&&ref&&!writing)persist()},3000)});
 }
 function addLog(s,t){s.log=[t,...(s.log||[])].slice(0,40)}
 
 /* ---------- respostas de cada jogador (online) ---------- */
 function myRound(){const k=rk();if(!my||my.k!==k){my={k,g:null,gd:false,b:[],bd:false};saveL('cc-my-'+code,my)}return my}
-function sendMy(){saveL('cc-my-'+code,my);if(mode!=='db'||me==null||me<0)return;try{db.doc('chute/'+code+'/p/'+me).set(J(my))}catch(e){}}
+function sendMy(){saveL('cc-my-'+code,my);if(mode!=='db'||me==null||me<0)return;const fail=()=>toast('Não consegui enviar sua resposta. Verifique a internet.');try{Promise.resolve(db.doc('chute/'+code+'/p/'+me).set(J(my))).catch(fail)}catch(e){fail()}}
 function watchP(){
   const k=mode==='db'&&S&&(S.stage==='guess'||S.stage==='bet')?code+'|'+rk():null;if(k===pKey)return;pKey=k;
   pSubs.forEach(u=>{try{u()}catch(e){}});pSubs=[];pd={};
